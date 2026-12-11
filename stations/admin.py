@@ -1,3 +1,22 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import FuelStation
+
+
+@admin.register(FuelStation)
+class FuelStationAdmin(admin.ModelAdmin):
+    list_display = (
+        "opis_id",
+        "name",
+        "city",
+        "state",
+        "retail_price",
+        "price_observations",
+        "latitude",
+        "longitude",
+    )
+
+    list_filter = ("state",)
+    search_fields = ("name", "city", "address", "opis_id")
+    ordering = ("opis_id",)
+    readonly_fields = ("created_at", "updated_at")

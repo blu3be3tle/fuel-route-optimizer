@@ -128,7 +128,7 @@ class Command(BaseCommand):
                 )
 
             for line_number, row in enumerate(reader, start=2):
-                # Remove exact duplicate records.
+                
                 fingerprint = tuple(
                     (key, (value or "").strip())
                     for key, value in sorted(row.items())
