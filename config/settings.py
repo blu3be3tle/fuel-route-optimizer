@@ -108,6 +108,7 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Geoapify
+# API keys
 
 GEOAPIFY_API_KEY = os.getenv('GEOAPIFY_API_KEY')
+ORS_API_KEY = os.getenv("ORS_API_KEY")
