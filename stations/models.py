@@ -60,6 +60,40 @@ class FuelStation(models.Model):
         blank=True,
     )
 
+    geocoding_match_type = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
+    )
+
+    geocoding_result_type = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
+    )
+
+    geocoding_city_confidence = models.FloatField(
+        null=True,
+        blank=True,
+    )
+
+    geocoding_street_confidence = models.FloatField(
+        null=True,
+        blank=True,
+    )
+
+    geocoding_status = models.CharField(
+        max_length=20,
+        choices=[
+            ("verified", "Verified"),
+            ("review", "Needs Review"),
+            ("rejected", "Rejected"),
+        ],
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
     class Meta:
         ordering = ["opis_id"]
         indexes = [
