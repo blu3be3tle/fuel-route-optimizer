@@ -5,7 +5,10 @@ from django.conf import settings
 
 
 class OpenRouteServiceClient:
-    BASE_URL = "https://api.openrouteservice.org/v2/directions/driving-car/geojson"
+    BASE_URL = (
+        "https://api.heigit.org/openrouteservice/"
+        "v2/directions/driving-car/geojson"
+    )
 
     def __init__(self):
         self.api_key = settings.ORS_API_KEY
@@ -16,7 +19,7 @@ class OpenRouteServiceClient:
         self.session = requests.Session()
 
     def get_route(self, start, finish):
-        
+
         payload = {
             "coordinates": [
                 list(start),
@@ -36,7 +39,11 @@ class OpenRouteServiceClient:
             timeout=30,
         )
 
-        response.raise_for_status()
+        if not response.ok:
+            raise RuntimeError(
+                f"OpenRouteService error ({response.status_code}): "
+                f"{response.text}"
+            )
 
         data = response.json()
 
