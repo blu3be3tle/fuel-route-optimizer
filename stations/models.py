@@ -38,6 +38,28 @@ class FuelStation(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    geocoding_provider = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
+    )
+
+    geocoding_confidence = models.FloatField(
+        null=True,
+        blank=True,
+    )
+
+    matched_address = models.CharField(
+        max_length=500,
+        null=True,
+        blank=True,
+    )
+
+    geocoded_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
     class Meta:
         ordering = ["opis_id"]
         indexes = [
