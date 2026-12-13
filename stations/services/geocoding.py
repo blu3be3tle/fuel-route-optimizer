@@ -1,8 +1,16 @@
 import re
+from math import isfinite
 
 import requests
 
 from django.conf import settings
+
+
+HIGHWAY_ADDRESS_RE = re.compile(
+    r"\b(?:I|US|U\.S\.|SR|STATE ROUTE|HIGHWAY|HWY|EXIT|INTERCHANGE)\b"
+    r"|\b(?:I|US|SR)-\d+\b|[&/]",
+    re.IGNORECASE,
+)
 
 
 GENERIC_WORDS = {
@@ -13,7 +21,7 @@ GENERIC_WORDS = {
 
 
 def normalize_name(value):
-    value = (value or "").lower().replace("&", " ")
+    value = str(value or "").lower().replace("&", " ")
     value = re.sub(r"[^a-z0-9\s]", " ", value)
 
     return {
@@ -44,6 +52,9 @@ class GeoapifyClient:
             "limit": 5,
             "apiKey": self.api_key,
         }
+        address = (station.address or "").strip()
+        if address and not HIGHWAY_ADDRESS_RE.search(address):
+            params["street"] = address
 
         response = self.session.get(
             self.BASE_URL,
@@ -53,45 +64,93 @@ class GeoapifyClient:
         response.raise_for_status()
 
         results = response.json().get("results", [])
+        if not results:
+            return self._empty_result("rejected", "no_result")
+
+        country_results = [
+            item for item in results
+            if str(item.get("country_code", "")).lower() == "us"
+        ]
+        if not country_results:
+            return self._empty_result("rejected", "country_mismatch")
+
+        state_results = [
+            item for item in country_results
+            if str(item.get("state_code", "")).upper() == station.state.upper()
+        ]
+        if not state_results:
+            return self._empty_result("rejected", "state_mismatch")
+
+        city_results = [
+            item for item in state_results
+            if str(item.get("city") or "").strip().casefold()
+            == station.city.strip().casefold()
+        ]
+        if not city_results:
+            return self._empty_result("rejected", "city_mismatch")
+
+        station_tokens = normalize_name(station.name)
+        identity_results = [
+            item for item in city_results
+            if station_tokens.intersection(normalize_name(item.get("name")))
+        ]
+        if not identity_results:
+            return self._empty_result("rejected", "identity_mismatch")
 
         candidates = []
-
-        for result in results:
-            if result.get("country_code") != "us":
+        invalid_coordinate_candidates = 0
+        for item in identity_results:
+            try:
+                latitude = float(item.get("lat"))
+                longitude = float(item.get("lon"))
+            except (TypeError, ValueError):
+                invalid_coordinate_candidates += 1
                 continue
-
-            if result.get("state_code", "").upper() != station.state:
+            if (not isfinite(latitude) or not isfinite(longitude)
+                    or not -90 <= latitude <= 90
+                    or not -180 <= longitude <= 180):
+                invalid_coordinate_candidates += 1
                 continue
-
-            result_city = (result.get("city") or "").lower()
-            if result_city != station.city.lower():
-                continue
-
-            result_name = result.get("name") or ""
-            station_tokens = normalize_name(station.name)
-            result_tokens = normalize_name(result_name)
-
-            if not station_tokens.intersection(result_tokens):
-                continue
-
-            candidates.append(result)
+            item["lat"], item["lon"] = latitude, longitude
+            candidates.append(item)
 
         if not candidates:
-            return self._empty_result("rejected")
+            result = self._empty_result("rejected", "invalid_coordinates")
+            result["invalid_coordinate_candidates"] = invalid_coordinate_candidates
+            return result
 
-        best = max(
-            candidates,
-            key=lambda item: item.get("rank", {}).get(
-                "confidence", 0
-            ),
-        )
+        best = max(candidates, key=lambda item: item.get(
+            "rank", {}).get("confidence", 0) or 0)
+
+        best_confidence = best.get("rank", {}).get("confidence", 0) or 0
+        equally_ranked = [
+            candidate for candidate in candidates
+            if (candidate.get("rank", {}).get("confidence", 0) or 0)
+            == best_confidence
+        ]
+        distinct_top_locations = {
+            (candidate["lat"], candidate["lon"])
+            for candidate in equally_ranked
+        }
+        if len(distinct_top_locations) > 1:
+            result = self._empty_result("review", "ambiguous")
+            result.update({
+                "matched_address": best.get("formatted"),
+                "confidence": best_confidence,
+                "provider": "geoapify",
+                "ambiguous": True,
+                "candidate_count": len(candidates),
+            })
+            return result
 
         rank = best.get("rank", {})
 
         return {
+            # A geocoder candidate is never identity/distance verification.
             "status": "review",
-            "latitude": best.get("lat"),
-            "longitude": best.get("lon"),
+            "reason": None,
+            "latitude": best["lat"],
+            "longitude": best["lon"],
             "confidence": rank.get("confidence"),
             "city_confidence": rank.get("confidence_city_level"),
             "street_confidence": rank.get("confidence_street_level"),
@@ -99,12 +158,15 @@ class GeoapifyClient:
             "result_type": best.get("result_type"),
             "matched_address": best.get("formatted"),
             "provider": "geoapify",
+            "ambiguous": False,
+            "candidate_count": len(candidates),
         }
 
     @staticmethod
-    def _empty_result(status):
+    def _empty_result(status, reason=None):
         return {
             "status": status,
+            "reason": reason,
             "latitude": None,
             "longitude": None,
             "confidence": None,
@@ -114,6 +176,9 @@ class GeoapifyClient:
             "result_type": None,
             "matched_address": None,
             "provider": "geoapify",
+            "ambiguous": False,
+            "candidate_count": 0,
+            "invalid_coordinate_candidates": 0,
         }
 
     def geocode_location(self, location):
