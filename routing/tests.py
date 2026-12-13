@@ -1,9 +1,13 @@
 
+import json
+import json
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
 from routing.services.route_client import OpenRouteServiceClient
+from routing.services.places_client import GeoapifyPlacesClient
+from routing.services.places_client import GeoapifyPlacesClient
 
 
 class OpenRouteServiceClientTests(SimpleTestCase):
@@ -102,3 +106,31 @@ class OpenRouteServiceClientTests(SimpleTestCase):
         ):
             with self.assertRaises(KeyError):
                 self.client.get_route((0, 0), (1, 1))
+
+
+
+
+class GeoapifyPlacesClientTests(SimpleTestCase):
+
+    @override_settings(GEOAPIFY_API_KEY="test-api-key")
+    def test_long_route_geometry_is_simplified_under_byte_limit(self):
+        client = GeoapifyPlacesClient()
+        coordinates = [[index * 0.0001, (index % 2) * 0.01]
+                       for index in range(20_000)]
+        original = {"type": "LineString", "coordinates": coordinates}
+        original_coordinates = [point[:] for point in coordinates]
+        response = Mock(ok=True)
+        response.json.return_value = {"type": "FeatureCollection", "features": []}
+
+        with patch.object(client.session, "post", return_value=response) as post:
+            client.find_fuel_stations(original)
+
+        sent = post.call_args.kwargs["json"]["filter"]["geometry"]
+        sent_bytes = len(json.dumps(sent, separators=(",", ":"),
+                                  ensure_ascii=False).encode("utf-8"))
+        self.assertEqual(sent["type"], "LineString")
+        self.assertEqual(sent["coordinates"][0], coordinates[0])
+        self.assertEqual(sent["coordinates"][-1], coordinates[-1])
+        self.assertLessEqual(sent_bytes, client.MAX_FILTER_GEOMETRY_BYTES)
+        self.assertLess(len(sent["coordinates"]), len(coordinates))
+        self.assertEqual(original["coordinates"], original_coordinates)
