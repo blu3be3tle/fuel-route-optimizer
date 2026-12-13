@@ -41,6 +41,21 @@ class GeoapifyClient:
 
         self.session = requests.Session()
 
+    @staticmethod
+    def _candidate_evidence(candidate):
+        rank = candidate.get("rank") or {}
+        return {
+            "name": candidate.get("name"),
+            "formatted": candidate.get("formatted"),
+            "latitude": candidate.get("lat"),
+            "longitude": candidate.get("lon"),
+            "confidence": rank.get("confidence"),
+            "city_confidence": rank.get("confidence_city_level"),
+            "street_confidence": rank.get("confidence_street_level"),
+            "match_type": rank.get("match_type"),
+            "result_type": candidate.get("result_type"),
+        }
+
     def geocode_station(self, station):
         params = {
             "name": station.name,
@@ -135,11 +150,14 @@ class GeoapifyClient:
         if len(distinct_top_locations) > 1:
             result = self._empty_result("review", "ambiguous")
             result.update({
+                "matched_name": best.get("name"),
                 "matched_address": best.get("formatted"),
                 "confidence": best_confidence,
                 "provider": "geoapify",
                 "ambiguous": True,
                 "candidate_count": len(candidates),
+                "candidates": [self._candidate_evidence(item)
+                               for item in candidates],
             })
             return result
 
@@ -149,6 +167,7 @@ class GeoapifyClient:
             # A geocoder candidate is never identity/distance verification.
             "status": "review",
             "reason": None,
+            "matched_name": best.get("name"),
             "latitude": best["lat"],
             "longitude": best["lon"],
             "confidence": rank.get("confidence"),
@@ -160,6 +179,8 @@ class GeoapifyClient:
             "provider": "geoapify",
             "ambiguous": False,
             "candidate_count": len(candidates),
+            "candidates": [self._candidate_evidence(item)
+                           for item in candidates],
         }
 
     @staticmethod
@@ -167,6 +188,7 @@ class GeoapifyClient:
         return {
             "status": status,
             "reason": reason,
+            "matched_name": None,
             "latitude": None,
             "longitude": None,
             "confidence": None,
@@ -178,6 +200,7 @@ class GeoapifyClient:
             "provider": "geoapify",
             "ambiguous": False,
             "candidate_count": 0,
+            "candidates": [],
             "invalid_coordinate_candidates": 0,
         }
 
