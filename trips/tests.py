@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
-from trips.services.optimizer import optimize_fuel_stops
+from trips.services.optimizer import haversine_miles, optimize_fuel_stops
 
 
 def make_station(opis_id, longitude, price="4.00"):
@@ -53,7 +53,6 @@ class FuelOptimizerTests(SimpleTestCase):
         self.assertEqual(result["fuel_stops"], [])
         self.assertEqual(result["estimated_fuel_consumed_gallons"], 20.0)
 
-
     def test_long_route_selects_reachable_station(self):
         station = make_station(101, longitude=6.0, price="4.00")
 
@@ -84,6 +83,45 @@ class FuelOptimizerTests(SimpleTestCase):
                 [],
             )
 
+    def test_station_exactly_at_maximum_range_is_reachable(self):
+        station = make_station(111, longitude=6.0, price="4.00")
+        exact_range = haversine_miles(0.0, 0.0, 0.0, 6.0)
+        result = optimize_fuel_stops(
+            make_route(600), [{"station": station}],
+            max_range_miles=exact_range,
+        )
+        self.assertEqual([s["station_id"] for s in result["fuel_stops"]], [111])
+
+    def test_equal_price_stations_use_furthest_reachable_station(self):
+        near = make_station(112, longitude=4.0, price="4.00")
+        far = make_station(113, longitude=6.0, price="4.00")
+        result = optimize_fuel_stops(make_route(600), [
+            {"station": near}, {"station": far},
+        ])
+        self.assertEqual([s["station_id"] for s in result["fuel_stops"]], [113])
+
+    def test_destination_reachable_after_partial_purchase(self):
+        station = make_station(114, longitude=6.0, price="4.00")
+        result = optimize_fuel_stops(make_route(600), [{"station": station}])
+        stop = result["fuel_stops"][0]
+        distance_after_stop = result["distance_miles"] - stop["route_position_miles"]
+        fuel_on_arrival = (result["max_range_miles"] - stop["route_position_miles"]) / result["fuel_economy_mpg"]
+        self.assertLess(stop["gallons_purchased"], result["tank_capacity_gallons"])
+        self.assertGreaterEqual(
+            fuel_on_arrival + stop["gallons_purchased"],
+            distance_after_stop / result["fuel_economy_mpg"],
+        )
+
+    def test_fuel_cost_fields_have_distinct_meanings(self):
+        station = make_station(115, longitude=6.0, price="4.00")
+        result = optimize_fuel_stops(make_route(600), [{"station": station}])
+        self.assertAlmostEqual(result["estimated_fuel_cost"], 240.0, delta=0.02)
+        self.assertAlmostEqual(result["actual_refuelling_cost"], 40.0, delta=0.02)
+
+    def test_estimated_fuel_cost_is_unavailable_without_verified_prices(self):
+        result = optimize_fuel_stops(make_route(200), [])
+        self.assertIsNone(result["estimated_fuel_cost"])
+
     def test_cheaper_intermediate_target_is_not_skipped(self):
         pricey = make_station(201, longitude=6.0, price="5.00")
         cheap_target = make_station(202, longitude=9.0, price="2.00")
@@ -111,12 +149,15 @@ class FuelOptimizerTests(SimpleTestCase):
         result = optimize_fuel_stops(make_route(1650),
                                      [{"station": s} for s in stations])
         stops = result["fuel_stops"]
-        self.assertEqual([s["station_id"] for s in stops], [221, 222, 223, 224])
+        self.assertEqual([s["station_id"]
+                         for s in stops], [221, 222, 223, 224])
         expected_prices = {s.opis_id: float(s.retail_price) for s in stations}
         for stop in stops:
-            self.assertEqual(stop["price_per_gallon"], expected_prices[stop["station_id"]])
+            self.assertEqual(stop["price_per_gallon"],
+                             expected_prices[stop["station_id"]])
             self.assertAlmostEqual(stop["purchase_cost"],
-                                   stop["gallons_purchased"] * stop["price_per_gallon"],
+                                   stop["gallons_purchased"] *
+                                   stop["price_per_gallon"],
                                    delta=0.02)
             self.assertLessEqual(stop["gallons_purchased"], 50)
         self.assertAlmostEqual(result["actual_refuelling_cost"],
