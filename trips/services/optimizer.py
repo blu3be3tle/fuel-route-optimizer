@@ -14,7 +14,6 @@ def haversine_miles(lat1, lon1, lat2, lon2):
 
 
 def station_route_position(station, coordinates):
-    """Approximate route position using the nearest route vertex."""
     best_distance = float("inf")
     best_position = 0.0
     cumulative = 0.0
@@ -69,7 +68,8 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
         nonlocal position, fuel, current_station
         distance = target["position"] - position
         if distance < -epsilon or distance > fuel * mpg + epsilon:
-            raise ValidationError("Insufficient fuel to reach the selected station.")
+            raise ValidationError(
+                "Insufficient fuel to reach the selected station.")
         fuel -= distance / mpg
         position = target["position"]
         current_station = target
@@ -79,8 +79,8 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
         gallons = min(max(0.0, gallons), capacity - fuel)
         if gallons <= epsilon:
             return
-        # Report and total the same cent-rounded transaction amount.
-        reported_gallons = round(gallons, 2)
+
+        reported_gallons = gallons
         cost = round(reported_gallons * current_station["price"], 2)
         obj = current_station["station"]
         stops.append({
@@ -97,13 +97,14 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
 
     while route_distance - position > fuel * mpg + epsilon:
         if current_station is None:
-            # The initial tank is sunk fuel. Reach the least expensive
-            # available station before any purchase; tie-break farther ahead.
+
             reachable = [s for s in stations
                          if s["position"] - position <= fuel * mpg + epsilon]
             if not reachable:
-                raise ValidationError("Insufficient verified fuel stations to complete route.")
-            station = min(reachable, key=lambda s: (s["price"], -s["position"]))
+                raise ValidationError(
+                    "Insufficient verified fuel stations to complete route.")
+            station = min(reachable, key=lambda s: (
+                s["price"], -s["position"]))
             travel_to(station)
             continue
 
@@ -112,35 +113,35 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
                    if s["price"] < current_station["price"]
                    and s["position"] - position <= max_range_miles + epsilon]
         if cheaper:
-            # Buy only enough to reach the nearest strictly cheaper price.
             target = min(cheaper, key=lambda s: s["position"])
             target_distance = target["position"] - position
             purchase(target_distance / mpg - fuel)
         elif route_distance - position <= max_range_miles + epsilon:
-            # Destination is the terminal target: do not buy surplus fuel.
             target = {"position": route_distance}
             purchase((route_distance - position) / mpg - fuel)
         else:
-            # No cheaper station is reachable, so fill for the next leg.
             purchase(capacity - fuel)
             reachable = [s for s in future
                          if s["position"] - position <= fuel * mpg + epsilon]
             if not reachable:
-                raise ValidationError("Insufficient verified fuel stations to complete route.")
+                raise ValidationError(
+                    "Insufficient verified fuel stations to complete route.")
             target = max(reachable, key=lambda s: s["position"])
 
-        # Travel is a distinct transition; purchases are always recorded at
-        # current_station before leaving it, never at the destination target.
         if target["position"] >= route_distance - epsilon:
             distance = route_distance - position
             if distance > fuel * mpg + epsilon:
-                raise ValidationError("Insufficient fuel to reach the destination.")
+                raise ValidationError(
+                    "Insufficient fuel to reach the destination.")
             fuel -= distance / mpg
             position = route_distance
             break
         travel_to(target)
 
     consumed = route_distance / mpg
+
+    average_price = (sum(s["price"] for s in stations) / len(stations)
+                     if stations else None)
     return {
         "distance_miles": round(route_distance, 2),
         "fuel_economy_mpg": mpg,
@@ -148,7 +149,8 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
         "tank_capacity_gallons": round(capacity, 2),
         "starting_fuel": "full",
         "estimated_fuel_consumed_gallons": round(consumed, 2),
-        "estimated_fuel_cost": round(total_cost, 2),
+        "estimated_fuel_cost": (round(consumed * average_price, 2)
+                                if average_price is not None else None),
         "fuel_stops": stops,
         "actual_refuelling_cost": round(total_cost, 2),
     }
