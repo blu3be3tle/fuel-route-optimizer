@@ -53,8 +53,9 @@ class FuelOptimizerTests(SimpleTestCase):
         self.assertEqual(result["fuel_stops"], [])
         self.assertEqual(result["estimated_fuel_consumed_gallons"], 20.0)
 
+
     def test_long_route_selects_reachable_station(self):
-        station = make_station(101, longitude=6.0)
+        station = make_station(101, longitude=6.0, price="4.00")
 
         result = optimize_fuel_stops(
             make_route(600),
@@ -64,12 +65,93 @@ class FuelOptimizerTests(SimpleTestCase):
         self.assertEqual(len(result["fuel_stops"]), 1)
         self.assertEqual(result["fuel_stops"][0]["station_id"], 101)
 
+        self.assertAlmostEqual(
+            result["fuel_stops"][0]["gallons_purchased"],
+            10.0,
+            delta=0.2,
+        )
+
+        self.assertAlmostEqual(
+            result["actual_refuelling_cost"],
+            40.0,
+            delta=1.0,
+        )
+
     def test_route_fails_when_no_station_is_reachable(self):
         with self.assertRaises(ValidationError):
             optimize_fuel_stops(
                 make_route(600),
                 [],
             )
+
+    def test_cheaper_intermediate_target_is_not_skipped(self):
+        pricey = make_station(201, longitude=6.0, price="5.00")
+        cheap_target = make_station(202, longitude=9.0, price="2.00")
+        beyond = make_station(203, longitude=12.0, price="4.00")
+        result = optimize_fuel_stops(make_route(1250), [
+            {"station": pricey}, {"station": cheap_target}, {"station": beyond},
+        ])
+        ids = [stop["station_id"] for stop in result["fuel_stops"]]
+        self.assertIn(202, ids)
+        self.assertLess(ids.index(202), ids.index(203))
+
+    def test_nearer_cheaper_station_considered_before_farther_expensive(self):
+        near = make_station(211, longitude=4.0, price="2.00")
+        far = make_station(212, longitude=6.0, price="5.00")
+        result = optimize_fuel_stops(make_route(800), [
+            {"station": near}, {"station": far},
+        ])
+        self.assertEqual(result["fuel_stops"][0]["station_id"], 211)
+
+    def test_full_stop_sequence_price_attribution_and_cost_sum(self):
+        stations = [make_station(i, longitude=x, price=p) for i, x, p in [
+            (221, 6.0, "5.00"), (222, 9.0, "2.00"),
+            (223, 15.0, "4.00"), (224, 21.0, "4.00")
+        ]]
+        result = optimize_fuel_stops(make_route(1650),
+                                     [{"station": s} for s in stations])
+        stops = result["fuel_stops"]
+        self.assertEqual([s["station_id"] for s in stops], [221, 222, 223, 224])
+        expected_prices = {s.opis_id: float(s.retail_price) for s in stations}
+        for stop in stops:
+            self.assertEqual(stop["price_per_gallon"], expected_prices[stop["station_id"]])
+            self.assertAlmostEqual(stop["purchase_cost"],
+                                   stop["gallons_purchased"] * stop["price_per_gallon"],
+                                   delta=0.02)
+            self.assertLessEqual(stop["gallons_purchased"], 50)
+        self.assertAlmostEqual(result["actual_refuelling_cost"],
+                               sum(s["purchase_cost"] for s in stops), delta=0.02)
+
+    def test_unreachable_cheaper_station_is_not_used(self):
+        station = make_station(203, longitude=6.0, price="4.00")
+        unreachable = make_station(204, longitude=15.0, price="1.00")
+        result = optimize_fuel_stops(make_route(900), [
+            {"station": station}, {"station": unreachable},
+        ])
+        self.assertTrue(result["fuel_stops"])
+        self.assertNotEqual(result["fuel_stops"][0]["station_id"], 204)
+
+    def test_multiple_stops_on_long_route(self):
+        stations = [make_station(i, longitude=x) for i, x in
+                    [(301, 6.0), (302, 12.0), (303, 18.0)]]
+        result = optimize_fuel_stops(make_route(1400),
+                                     [{"station": s} for s in stations])
+        self.assertGreaterEqual(len(result["fuel_stops"]), 2)
+
+    def test_purchase_is_partial_and_within_capacity(self):
+        station = make_station(401, longitude=6.0)
+        result = optimize_fuel_stops(make_route(600), [{"station": station}])
+        stop = result["fuel_stops"][0]
+        self.assertLess(stop["gallons_purchased"], 50)
+        self.assertAlmostEqual(stop["gallons_purchased"], 10.0, delta=0.2)
+
+    def test_rejects_invalid_geometry(self):
+        with self.assertRaises(ValidationError):
+            optimize_fuel_stops({"geometry": {"type": "Point", "coordinates": []},
+                                 "distance_meters": 1000}, [])
+        with self.assertRaises(ValidationError):
+            optimize_fuel_stops({"geometry": {"type": "LineString", "coordinates": [[0, 0]]},
+                                 "distance_meters": 1000}, [])
 
     def test_rejects_non_positive_range(self):
         with self.assertRaises(ValidationError):
