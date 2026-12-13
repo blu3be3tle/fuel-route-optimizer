@@ -94,6 +94,12 @@ class FuelStation(models.Model):
         db_index=True,
     )
 
+    geocoding_rejection_reason = models.CharField(
+        max_length=40,
+        null=True,
+        blank=True,
+    )
+
     class Meta:
         ordering = ["opis_id"]
         indexes = [
