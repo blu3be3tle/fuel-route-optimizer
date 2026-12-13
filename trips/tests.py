@@ -71,7 +71,7 @@ class FuelOptimizerTests(SimpleTestCase):
         )
 
         self.assertAlmostEqual(
-            result["actual_refuelling_cost"],
+            result["projected_refuelling_cost"],
             40.0,
             delta=1.0,
         )
@@ -116,7 +116,7 @@ class FuelOptimizerTests(SimpleTestCase):
         station = make_station(115, longitude=6.0, price="4.00")
         result = optimize_fuel_stops(make_route(600), [{"station": station}])
         self.assertAlmostEqual(result["estimated_fuel_cost"], 240.0, delta=0.02)
-        self.assertAlmostEqual(result["actual_refuelling_cost"], 40.0, delta=0.02)
+        self.assertAlmostEqual(result["projected_refuelling_cost"], 40.0, delta=0.02)
 
     def test_estimated_fuel_cost_is_unavailable_without_verified_prices(self):
         result = optimize_fuel_stops(make_route(200), [])
@@ -160,7 +160,7 @@ class FuelOptimizerTests(SimpleTestCase):
                                    stop["price_per_gallon"],
                                    delta=0.02)
             self.assertLessEqual(stop["gallons_purchased"], 50)
-        self.assertAlmostEqual(result["actual_refuelling_cost"],
+        self.assertAlmostEqual(result["projected_refuelling_cost"],
                                sum(s["purchase_cost"] for s in stops), delta=0.02)
 
     def test_unreachable_cheaper_station_is_not_used(self):
@@ -267,7 +267,7 @@ class OptimizeTripAPITests(APITestCase):
             "estimated_fuel_consumed_gallons": 21.37,
             "estimated_fuel_cost": 86.82,
             "fuel_stops": [],
-            "actual_refuelling_cost": 0,
+            "projected_refuelling_cost": 0,
         }
 
         response = self.client.post(
