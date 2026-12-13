@@ -14,9 +14,11 @@ class FuelStationAdmin(admin.ModelAdmin):
         "price_observations",
         "latitude",
         "longitude",
+        "geocoding_status",
+        "geocoding_rejection_reason",
     )
 
-    list_filter = ("state",)
+    list_filter = ("state", "geocoding_status", "geocoding_rejection_reason")
     search_fields = ("name", "city", "address", "opis_id")
     ordering = ("opis_id",)
     readonly_fields = ("created_at", "updated_at")
