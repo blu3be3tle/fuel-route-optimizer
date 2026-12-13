@@ -2,6 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.exceptions import ValidationError, APIException
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 from stations.services.geocoding import GeoapifyClient
 from routing.services.route_client import OpenRouteServiceClient
@@ -9,7 +10,6 @@ from routing.services.places_client import GeoapifyPlacesClient
 from stations.services.matching import match_route_stations
 from trips.services.optimizer import optimize_fuel_stops
 from trips.serializers import OptimizeTripSerializer
-
 
 class OptimizeTripView(APIView):
 
@@ -62,6 +62,9 @@ class OptimizeTripView(APIView):
 
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)})
+
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": "; ".join(exc.messages)})
 
         except RuntimeError as exc:
             raise APIException(str(exc))
