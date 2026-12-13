@@ -152,8 +152,5 @@ def optimize_fuel_stops(route, matches, max_range_miles=500, mpg=10):
         "estimated_fuel_cost": (round(consumed * average_price, 2)
                                 if average_price is not None else None),
         "fuel_stops": stops,
-        # Retained for API compatibility; this is projected planned spending,
-        # not a record of completed transactions.
-        "actual_refuelling_cost": round(total_cost, 2),
         "projected_refuelling_cost": round(total_cost, 2),
     }
