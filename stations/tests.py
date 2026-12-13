@@ -3,8 +3,12 @@ from types import SimpleNamespace
 from io import StringIO
 from unittest.mock import Mock, patch
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core.management import call_command, CommandError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 
 from stations.services.matching import (
     compare_station_to_place,
@@ -13,7 +17,8 @@ from stations.services.matching import (
     normalize_name,
 )
 from stations.services.geocoding import GeoapifyClient
-from stations.models import FuelStation
+from stations.models import FuelStation, StationVerificationEvent
+from stations.services.verification import manually_verify_station
 
 
 def make_station(name="PILOT TRAVEL CENTERS #222",
@@ -89,11 +94,13 @@ class StationMatchingTests(SimpleTestCase):
         self.assertEqual(result["status"], "rejected")
 
     def test_different_business_identity_is_rejected(self):
-        result = compare_station_to_place(make_station(), make_feature(name="Mobil"))
+        result = compare_station_to_place(
+            make_station(), make_feature(name="Mobil"))
         self.assertEqual(result["status"], "rejected")
 
     def test_missing_coordinates_are_rejected(self):
-        result = compare_station_to_place(make_station(latitude=None), make_feature())
+        result = compare_station_to_place(
+            make_station(latitude=None), make_feature())
         self.assertEqual(result["status"], "rejected")
 
 
@@ -124,8 +131,13 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         with patch.object(self.client.session, "get", return_value=response) as get:
             result = self.client.geocode_station(self.station)
         self.assertEqual(result["status"], "review")
-        self.assertEqual((result["latitude"], result["longitude"]), (42.65, -73.75))
+        self.assertEqual(
+            (result["latitude"], result["longitude"]), (42.65, -73.75))
         self.assertFalse(result["ambiguous"])
+        self.assertEqual(result["matched_name"], "Pilot")
+        self.assertEqual(result["candidates"][0]["name"], "Pilot")
+        self.assertEqual(result["candidates"][0]
+                         ["formatted"], "Pilot, Albany, NY")
         self.assertNotIn("street", get.call_args.kwargs["params"])
 
     def test_conventional_address_is_sent_as_street_context(self):
@@ -135,7 +147,8 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         response.json.return_value = {"results": [self._result()]}
         with patch.object(self.client.session, "get", return_value=response) as get:
             self.client.geocode_station(self.station)
-        self.assertEqual(get.call_args.kwargs["params"]["street"], "123 Main Street")
+        self.assertEqual(
+            get.call_args.kwargs["params"]["street"], "123 Main Street")
 
     def test_identity_mismatch_is_explained(self):
         response = Mock()
@@ -168,7 +181,8 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         response = Mock()
         response.raise_for_status.return_value = None
         response.json.return_value = {"results": [
-            self._result(lon=-73.75), self._result(lon=-73.76, formatted="Other Pilot"),
+            self._result(lon=-73.75), self._result(lon=-
+                                                   73.76, formatted="Other Pilot"),
         ]}
         with patch.object(self.client.session, "get", return_value=response):
             result = self.client.geocode_station(self.station)
@@ -176,6 +190,11 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         self.assertTrue(result["ambiguous"])
         self.assertIsNone(result["latitude"])
         self.assertIsNone(result["longitude"])
+        self.assertEqual(len(result["candidates"]), 2)
+        self.assertEqual(
+            {candidate["longitude"] for candidate in result["candidates"]},
+            {-73.75, -73.76},
+        )
 
     def test_invalid_coordinates_are_rejected(self):
         response = Mock()
@@ -186,6 +205,186 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(result["invalid_coordinate_candidates"], 1)
         self.assertIsNone(result["latitude"])
+
+
+class ManualStationVerificationTests(TestCase):
+
+    def setUp(self):
+        self.User = get_user_model()
+        self.verifier = self.User.objects.create_user(
+            username="auditor", password="test-password", is_staff=True,
+        )
+        change_permission = Permission.objects.get(
+            content_type__app_label="stations", codename="change_fuelstation",
+        )
+        self.verifier.user_permissions.add(change_permission)
+        self.station = self.create_station(9001)
+
+    def create_station(self, opis_id, **overrides):
+        values = {
+            "opis_id": opis_id,
+            "name": "PILOT TRAVEL CENTER #12",
+            "address": "I-90 Exit 12",
+            "city": "Albany",
+            "state": "NY",
+            "retail_price": "3.5000",
+            "min_observed_price": "3.5000",
+            "max_observed_price": "3.5000",
+            "latitude": 42.65,
+            "longitude": -73.75,
+            "geocoding_status": "review",
+            "geocoding_provider": "geoapify",
+            "geocoding_matched_name": "Pilot",
+            "matched_address": "Pilot, Albany, NY 12201, USA",
+            "geocoding_confidence": 0.9,
+            "geocoding_match_type": "full_match",
+            "geocoding_result_type": "amenity",
+            "geocoding_candidates": [{"name": "Pilot", "latitude": 42.65}],
+        }
+        values.update(overrides)
+        return FuelStation.objects.create(**values)
+
+    def verify(self, station=None, **overrides):
+        arguments = {
+            "verifier": self.verifier,
+            "evidence_note": "Compared source station listing and map pin.",
+            "evidence_source": "Official operator location page",
+            "confirm_identity": True,
+            "confirm_location": True,
+            "measured_distance_meters": None,
+        }
+        arguments.update(overrides)
+        return manually_verify_station((station or self.station).pk, **arguments)
+
+    def test_success_records_manual_audit_and_preserves_geocoding_provenance(self):
+        provenance = {
+            "provider": self.station.geocoding_provider,
+            "name": self.station.geocoding_matched_name,
+            "address": self.station.matched_address,
+            "confidence": self.station.geocoding_confidence,
+            "candidates": self.station.geocoding_candidates,
+        }
+        event = self.verify(measured_distance_meters=42.5)
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "verified")
+        self.assertEqual(self.station.geocoding_provider,
+                         provenance["provider"])
+        self.assertEqual(self.station.geocoding_matched_name,
+                         provenance["name"])
+        self.assertEqual(self.station.matched_address, provenance["address"])
+        self.assertEqual(self.station.geocoding_confidence,
+                         provenance["confidence"])
+        self.assertEqual(self.station.geocoding_candidates,
+                         provenance["candidates"])
+        self.assertEqual(event.verified_by, self.verifier)
+        self.assertIsNotNone(event.verified_at)
+        self.assertEqual(event.method, "manual_admin")
+        self.assertEqual(event.evidence_source,
+                         "Official operator location page")
+        self.assertEqual(event.measured_distance_meters, 42.5)
+        self.assertEqual(event.station_snapshot["name"], self.station.name)
+        self.assertEqual(
+            event.station_snapshot["geocoding_matched_name"], "Pilot")
+
+    def test_measured_distance_is_optional(self):
+        event = self.verify()
+        self.assertIsNone(event.measured_distance_meters)
+
+    def test_missing_evidence_or_human_confirmation_is_rejected(self):
+        for args in (
+            {"evidence_note": ""},
+            {"evidence_source": ""},
+            {"confirm_identity": False},
+            {"confirm_location": False},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValidationError):
+                self.verify(**args)
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "review")
+        self.assertEqual(self.station.verification_events.count(), 0)
+
+    def test_invalid_coordinates_and_identity_are_rejected(self):
+        self.station.latitude = 91
+        self.station.save(update_fields=["latitude"])
+        with self.assertRaises(ValidationError):
+            self.verify()
+        self.station.latitude = 42.65
+        self.station.geocoding_matched_name = "Mobil"
+        self.station.save(update_fields=["latitude", "geocoding_matched_name"])
+        with self.assertRaises(ValidationError):
+            self.verify()
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "review")
+        self.assertEqual(self.station.verification_events.count(), 0)
+
+    def test_user_without_permission_cannot_verify(self):
+        unauthorized = self.User.objects.create_user(
+            username="viewer", password="x")
+        with self.assertRaises(PermissionDenied):
+            self.verify(verifier=unauthorized)
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "review")
+
+    def test_event_failure_rolls_back_status_change(self):
+        with patch(
+            "stations.services.verification.StationVerificationEvent.objects.create",
+            side_effect=RuntimeError("audit store unavailable"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.verify()
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "review")
+        self.assertEqual(self.station.verification_events.count(), 0)
+
+    def test_changelist_action_completes_manual_verification(self):
+        self.client.force_login(self.verifier)
+        changelist_url = reverse("admin:stations_fuelstation_changelist")
+        page = self.client.get(changelist_url)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Manually verify one selected station")
+
+        response = self.client.post(changelist_url, {
+            "action": "start_manual_verification",
+            "index": "0",
+            "select_across": "0",
+            "_selected_action": [str(self.station.pk)],
+        })
+        manual_verify_url = reverse(
+            "admin:stations_fuelstation_manual_verify", args=[self.station.pk]
+        )
+        self.assertRedirects(response, manual_verify_url,
+                             fetch_redirect_response=False)
+        form_page = self.client.get(manual_verify_url)
+        self.assertEqual(form_page.status_code, 200)
+        self.assertContains(form_page, "confirm_identity")
+
+        response = self.client.post(manual_verify_url, {
+            "confirm_identity": "on",
+            "confirm_location": "on",
+            "evidence_note": "Compared official station listing to the mapped location.",
+            "evidence_source": "Operator website, location page",
+            "measured_distance_meters": "",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "verified")
+        event = self.station.verification_events.get()
+        self.assertEqual(event.verified_by, self.verifier)
+
+    def test_ordinary_admin_edit_cannot_set_verified_status(self):
+        admin_user = self.User.objects.create_superuser(
+            username="admin2", email="admin2@example.com", password="test-password",
+        )
+        self.client.force_login(admin_user)
+        change_url = reverse(
+            "admin:stations_fuelstation_change", args=[self.station.pk])
+        page = self.client.get(change_url)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, 'name="geocoding_status"')
+        self.client.post(
+            change_url, {"geocoding_status": "verified", "_save": "Save"})
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.geocoding_status, "review")
 
 
 class GeocodeStationsCommandTests(TestCase):
@@ -204,10 +403,13 @@ class GeocodeStationsCommandTests(TestCase):
         no_address = self.create_station(2, address="")
         other_state = self.create_station(3, state="MA")
         output = StringIO()
-        call_command("geocode_stations", "--state", "NY", "--limit", "10", stdout=output)
+        call_command("geocode_stations", "--state", "NY",
+                     "--limit", "10", stdout=output)
         self.assertIn("API calls: 0; dry run", output.getvalue())
-        listed = [line for line in output.getvalue().splitlines() if " | " in line]
-        self.assertTrue(listed[0].startswith(f"[1/2] {full_address.opis_id} |"))
+        listed = [line for line in output.getvalue().splitlines()
+                  if " | " in line]
+        self.assertTrue(listed[0].startswith(
+            f"[1/2] {full_address.opis_id} |"))
         self.assertTrue(listed[1].startswith(f"[2/2] {no_address.opis_id} |"))
         self.assertNotIn(str(other_state.opis_id), output.getvalue())
         client_class.assert_not_called()
@@ -218,6 +420,8 @@ class GeocodeStationsCommandTests(TestCase):
         station = self.create_station(10)
         client_class.return_value.geocode_station.return_value = {
             "status": "review", "provider": "geoapify", "latitude": 42.65,
+            "matched_name": "Pilot",
+            "candidates": [{"name": "Pilot", "latitude": 42.65}],
             "longitude": -73.75, "confidence": 0.9, "city_confidence": 0.9,
             "street_confidence": 0.8, "match_type": "full_match",
             "result_type": "amenity", "matched_address": "Pilot Albany",
@@ -228,9 +432,12 @@ class GeocodeStationsCommandTests(TestCase):
                      stdout=StringIO())
         station.refresh_from_db()
         self.assertEqual(station.geocoding_status, "review")
-        self.assertEqual((station.latitude, station.longitude), (42.65, -73.75))
+        self.assertEqual(
+            (station.latitude, station.longitude), (42.65, -73.75))
         self.assertIsNotNone(station.geocoded_at)
         self.assertEqual(station.geocoding_provider, "geoapify")
+        self.assertEqual(station.geocoding_matched_name, "Pilot")
+        self.assertEqual(station.geocoding_candidates[0]["name"], "Pilot")
         client_class.return_value.geocode_station.assert_called_once()
 
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
@@ -245,7 +452,8 @@ class GeocodeStationsCommandTests(TestCase):
                      "--delay", "0", stdout=output)
         station.refresh_from_db()
         self.assertEqual(station.geocoding_status, "rejected")
-        self.assertEqual(station.geocoding_rejection_reason, "identity_mismatch")
+        self.assertEqual(station.geocoding_rejection_reason,
+                         "identity_mismatch")
         self.assertIn("reason=identity_mismatch", output.getvalue())
 
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
@@ -269,7 +477,8 @@ class GeocodeStationsCommandTests(TestCase):
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
     def test_transient_api_error_is_not_cached(self, client_class):
         station = self.create_station(11)
-        client_class.return_value.geocode_station.side_effect = RuntimeError("offline")
+        client_class.return_value.geocode_station.side_effect = RuntimeError(
+            "offline")
         call_command("geocode_stations", "--state", "NY", "--execute", "--delay", "0",
                      stderr=StringIO(), stdout=StringIO())
         station.refresh_from_db()
@@ -282,18 +491,24 @@ class GeocodeStationsCommandTests(TestCase):
 
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
     def test_global_limit_round_robins_across_requested_states(self, client_class):
-        ny_ids = {self.create_station(21 + i, state="NY").opis_id for i in range(12)}
-        il_ids = {self.create_station(41 + i, state="IL").opis_id for i in range(12)}
+        ny_ids = {self.create_station(
+            21 + i, state="NY").opis_id for i in range(12)}
+        il_ids = {self.create_station(
+            41 + i, state="IL").opis_id for i in range(12)}
         output = StringIO()
         call_command("geocode_stations", "--state", "NY", "--state", "IL",
                      "--limit", "20", stdout=output)
-        listed = [line for line in output.getvalue().splitlines() if " | " in line]
-        selected_ids = {int(line.split(" | ")[0].split()[-1]) for line in listed}
+        listed = [line for line in output.getvalue().splitlines()
+                  if " | " in line]
+        selected_ids = {
+            int(line.split(" | ")[0].split()[-1]) for line in listed}
         self.assertEqual(len(listed), 20)
         self.assertEqual(len(selected_ids & ny_ids), 10)
         self.assertEqual(len(selected_ids & il_ids), 10)
-        self.assertIn("Eligible before global limit: NY=12, IL=12", output.getvalue())
-        self.assertIn("Selected by state: NY=10, IL=10 (total=20)", output.getvalue())
+        self.assertIn(
+            "Eligible before global limit: NY=12, IL=12", output.getvalue())
+        self.assertIn(
+            "Selected by state: NY=10, IL=10 (total=20)", output.getvalue())
         client_class.assert_not_called()
 
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
@@ -310,11 +525,13 @@ class GeocodeStationsCommandTests(TestCase):
         output = StringIO()
         call_command("geocode_stations", "--state", "NY", "--state", "IL",
                      "--retry-rejected", "--limit", "20", stdout=output)
-        listed = [line for line in output.getvalue().splitlines() if " | " in line]
-        selected_ids = {int(line.split(" | ")[0].split()[-1]) for line in listed}
+        listed = [line for line in output.getvalue().splitlines()
+                  if " | " in line]
+        selected_ids = {
+            int(line.split(" | ")[0].split()[-1]) for line in listed}
         self.assertEqual(len(listed), 20)
         self.assertEqual(len(selected_ids & ny_ids), 10)
         self.assertEqual(len(selected_ids & il_ids), 10)
-        self.assertIn("Eligible before global limit: NY=12, IL=12", output.getvalue())
+        self.assertIn(
+            "Eligible before global limit: NY=12, IL=12", output.getvalue())
         client_class.assert_not_called()
-
