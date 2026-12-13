@@ -1,5 +1,6 @@
 
 from django.core.validators import MinValueValidator
+from django.conf import settings
 from django.db import models
 
 
@@ -100,6 +101,13 @@ class FuelStation(models.Model):
         blank=True,
     )
 
+    geocoding_matched_name = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+    )
+    geocoding_candidates = models.JSONField(default=list, blank=True)
+
     class Meta:
         ordering = ["opis_id"]
         indexes = [
@@ -109,3 +117,28 @@ class FuelStation(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.city}, {self.state})"
+
+
+class StationVerificationEvent(models.Model):
+    station = models.ForeignKey(
+        FuelStation,
+        on_delete=models.PROTECT,
+        related_name="verification_events",
+    )
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="station_verification_events",
+    )
+    verified_at = models.DateTimeField(auto_now_add=True)
+    method = models.CharField(max_length=32, default="manual_admin")
+    evidence_note = models.TextField()
+    evidence_source = models.CharField(max_length=500)
+    measured_distance_meters = models.FloatField(null=True, blank=True)
+    station_snapshot = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ("-verified_at", "-pk")
+
+    def __str__(self):
+        return f"Manual verification of {self.station_id} by {self.verified_by}"
