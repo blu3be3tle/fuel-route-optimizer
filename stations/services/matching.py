@@ -11,7 +11,7 @@ GENERIC_WORDS = {
 
 
 def normalize_name(value):
-    value = value.lower().replace("&", " ")
+    value = str(value or "").lower().replace("&", " ")
     value = value.replace("'", "")
     value = re.sub(r"[^a-z0-9\s]", " ", value)
 
