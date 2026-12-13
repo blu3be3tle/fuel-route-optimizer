@@ -115,3 +115,34 @@ class GeoapifyClient:
             "matched_address": None,
             "provider": "geoapify",
         }
+
+    def geocode_location(self, location):
+        params = {
+            "text": location,
+            "filter": "countrycode:us",
+            "limit": 1,
+            "format": "json",
+            "apiKey": self.api_key,
+        }
+
+        response = self.session.get(
+            self.BASE_URL,
+            params=params,
+            timeout=15,
+        )
+        response.raise_for_status()
+
+        results = response.json().get("results", [])
+
+        if not results:
+            raise ValueError(
+                f"Could not find US location: {location}"
+            )
+
+        result = results[0]
+
+        return {
+            "latitude": result["lat"],
+            "longitude": result["lon"],
+            "formatted": result.get("formatted"),
+        }
