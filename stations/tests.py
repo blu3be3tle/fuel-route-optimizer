@@ -282,14 +282,39 @@ class GeocodeStationsCommandTests(TestCase):
 
     @patch("stations.management.commands.geocode_stations.GeoapifyClient")
     def test_global_limit_round_robins_across_requested_states(self, client_class):
-        ny = self.create_station(21, state="NY")
-        il = self.create_station(22, state="IL")
+        ny_ids = {self.create_station(21 + i, state="NY").opis_id for i in range(12)}
+        il_ids = {self.create_station(41 + i, state="IL").opis_id for i in range(12)}
         output = StringIO()
         call_command("geocode_stations", "--state", "NY", "--state", "IL",
-                     "--limit", "2", stdout=output)
+                     "--limit", "20", stdout=output)
         listed = [line for line in output.getvalue().splitlines() if " | " in line]
-        self.assertEqual(len(listed), 2)
-        self.assertIn(f"| {ny.name} |", listed[0])
-        self.assertIn(f"| {il.name} |", listed[1])
+        selected_ids = {int(line.split(" | ")[0].split()[-1]) for line in listed}
+        self.assertEqual(len(listed), 20)
+        self.assertEqual(len(selected_ids & ny_ids), 10)
+        self.assertEqual(len(selected_ids & il_ids), 10)
+        self.assertIn("Eligible before global limit: NY=12, IL=12", output.getvalue())
+        self.assertIn("Selected by state: NY=10, IL=10 (total=20)", output.getvalue())
+        client_class.assert_not_called()
+
+    @patch("stations.management.commands.geocode_stations.GeoapifyClient")
+    def test_retry_rejected_round_robins_when_both_states_have_candidates(self, client_class):
+        from django.utils import timezone
+        ny_ids = {self.create_station(
+            61 + i, state="NY", geocoding_status="rejected",
+            geocoding_rejection_reason="no_result", geocoded_at=timezone.now(),
+        ).opis_id for i in range(12)}
+        il_ids = {self.create_station(
+            81 + i, state="IL", geocoding_status="rejected",
+            geocoding_rejection_reason="no_result", geocoded_at=timezone.now(),
+        ).opis_id for i in range(12)}
+        output = StringIO()
+        call_command("geocode_stations", "--state", "NY", "--state", "IL",
+                     "--retry-rejected", "--limit", "20", stdout=output)
+        listed = [line for line in output.getvalue().splitlines() if " | " in line]
+        selected_ids = {int(line.split(" | ")[0].split()[-1]) for line in listed}
+        self.assertEqual(len(listed), 20)
+        self.assertEqual(len(selected_ids & ny_ids), 10)
+        self.assertEqual(len(selected_ids & il_ids), 10)
+        self.assertIn("Eligible before global limit: NY=12, IL=12", output.getvalue())
         client_class.assert_not_called()
 
