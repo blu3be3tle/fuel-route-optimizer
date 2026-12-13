@@ -148,6 +148,8 @@ class Command(BaseCommand):
 
                 station.geocoding_status = result["status"]
                 station.geocoding_rejection_reason = result.get("reason")
+                station.geocoding_matched_name = result.get("matched_name")
+                station.geocoding_candidates = result.get("candidates", [])
                 station.geocoding_provider = result.get("provider", "geoapify")
                 station.geocoding_confidence = result.get("confidence")
                 station.geocoding_city_confidence = result.get(
@@ -183,7 +185,8 @@ class Command(BaseCommand):
 
                 station.save(update_fields=[
                     "latitude", "longitude", "geocoding_status",
-                    "geocoding_rejection_reason", "geocoding_provider",
+                    "geocoding_rejection_reason", "geocoding_matched_name",
+                    "geocoding_candidates", "geocoding_provider",
                     "geocoding_confidence", "geocoding_city_confidence",
                     "geocoding_street_confidence", "geocoding_match_type",
                     "geocoding_result_type", "matched_address", "geocoded_at",
