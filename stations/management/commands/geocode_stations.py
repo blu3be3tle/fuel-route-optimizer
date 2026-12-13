@@ -95,8 +95,21 @@ class Command(BaseCommand):
             offset += 1
 
         total = len(candidates)
+        selected_by_state = {state: 0 for state in states}
+        for station in candidates:
+            selected_by_state[station.state] += 1
+        eligible_by_state = {
+            state: len(state_candidates)
+            for state, state_candidates in candidates_by_state.items()
+        }
         self.stdout.write(
-            f"Selected {total} candidate(s) across {len(states)} state(s) "
+            "Eligible before global limit: "
+            + ", ".join(f"{state}={eligible_by_state[state]}" for state in states)
+        )
+        self.stdout.write(
+            "Selected by state: "
+            + ", ".join(f"{state}={selected_by_state[state]}" for state in states)
+            + f" (total={total}) "
             f"(API calls: {'up to ' + str(total) if options['execute'] else '0; dry run'})."
         )
         if not total:
