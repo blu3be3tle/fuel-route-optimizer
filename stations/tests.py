@@ -653,7 +653,7 @@ class GeocodeStationsCommandTests(TestCase):
         self.assertTrue(listed[0].startswith(
             f"[1/2] {full_address.opis_id} |"))
         self.assertTrue(listed[1].startswith(f"[2/2] {no_address.opis_id} |"))
-        self.assertNotIn(str(other_state.opis_id), output.getvalue())
+        self.assertNotIn(f"] {other_state.opis_id} |", output.getvalue())
         client_class.assert_not_called()
 
     @override_settings(GEOAPIFY_API_KEY="test-api-key")
