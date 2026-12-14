@@ -32,6 +32,86 @@ Geocoding a station does not verify it. A successful trip request is also not gu
 
 All pinned dependencies are listed in [`requirements.txt`](requirements.txt). Although `psycopg` is installed, the checked-in settings configure SQLite, not PostgreSQL.
 
+## Repository layout
+
+The tree below reflects the checked-in project files. Generated files, the local database, virtual environments, and caches are omitted.
+
+```text
+fuel-route-optimizer/
+├── config/                                      # Django project configuration
+│   ├── __init__.py
+│   ├── settings.py                              # Installed apps, middleware, SQLite, dotenv/API-key settings
+│   ├── urls.py                                  # Admin and /api/trips/ root routes
+│   ├── asgi.py                                  # ASGI application entry point
+│   └── wsgi.py                                  # WSGI application entry point
+├── data/                                        # Included assessment input data
+│   └── fuel-prices-for-be-assessment.csv        # OPIS station identity and price observations
+├── routing/                                     # External route and Places clients
+│   ├── __init__.py
+│   ├── apps.py                                  # Django app configuration
+│   ├── admin.py                                 # No routing models registered
+│   ├── models.py                                # No persisted routing models
+│   ├── views.py                                 # No independent routing views
+│   ├── services/
+│   │   ├── __init__.py
+│   │   ├── route_client.py                      # OpenRouteService directions client
+│   │   └── places_client.py                     # Geoapify Places client and request-only geometry simplification
+│   ├── migrations/
+│   │   └── __init__.py                          # No routing schema migrations
+│   └── tests.py                                 # ORS and Places client tests
+├── stations/                                    # Station records, evidence and admin workflows
+│   ├── __init__.py
+│   ├── apps.py                                  # Django app configuration
+│   ├── models.py                                # FuelStation and audit-event models
+│   ├── admin.py                                 # Read-only provenance and dedicated admin actions
+│   ├── forms.py                                 # Candidate-resolution and manual-verification forms
+│   ├── views.py                                 # No independent station API views
+│   ├── services/
+│   │   ├── __init__.py
+│   │   ├── geocoding.py                         # Geoapify station/place geocoding and evidence validation
+│   │   ├── matching.py                          # Station identity and point-distance matching
+│   │   ├── candidate_resolution.py               # Audited selection from saved ambiguous candidates
+│   │   └── verification.py                      # Separate audited manual verification service
+│   ├── management/
+│   │   ├── __init__.py
+│   │   └── commands/
+│   │       ├── __init__.py
+│   │       ├── import_fuel_stations.py           # CSV normalization and OPIS-ID upsert
+│   │       └── geocode_stations.py               # Fair, filtered dry-run/execute station geocoding
+│   ├── templates/admin/stations/fuelstation/
+│   │   ├── resolve_candidate.html                # Human candidate-selection confirmation form
+│   │   └── manual_verify.html                    # Separate station-verification confirmation form
+│   ├── migrations/
+│   │   ├── __init__.py
+│   │   ├── 0001_initial.py                      # Initial FuelStation schema and indexes
+│   │   ├── 0002_fuelstation_geocoded_at_and_more.py # Initial provider/confidence/address provenance
+│   │   ├── 0003_fuelstation_geocoding_city_confidence_and_more.py # Status and result/confidence fields
+│   │   ├── 0004_fuelstation_geocoding_rejection_reason.py # Rejection-reason field
+│   │   ├── 0005_fuelstation_geocoding_candidates_and_more.py # Candidate evidence and verification audit model
+│   │   └── 0006_stationcandidateresolutionevent.py # Candidate-resolution audit model
+│   └── tests.py                                 # Matching, geocoding, import, resolution and verification tests
+├── trips/                                       # Trip API and optimizer
+│   ├── __init__.py
+│   ├── apps.py                                  # Django app configuration
+│   ├── admin.py                                 # No trip models registered
+│   ├── models.py                                # No persisted trip model
+│   ├── serializers.py                           # Start/destination request validation
+│   ├── urls.py                                  # /optimize/ route
+│   ├── views.py                                 # Optimization request orchestration and response
+│   ├── services/
+│   │   ├── __init__.py
+│   │   └── optimizer.py                         # Fuel-stop selection and cost calculations
+│   ├── migrations/
+│   │   └── __init__.py                          # No trip schema migrations
+│   └── tests.py                                 # Optimizer and API tests
+├── .gitignore                                   # Excludes .env, databases, virtualenvs and generated files
+├── manage.py                                    # Django command-line entry point
+├── requirements.txt                             # Pinned Python dependencies
+└── README.md                                    # Project, setup, API and workflow documentation
+```
+
+There is no top-level `tests/` directory or dedicated `pytest.ini`/`pyproject.toml` test configuration; tests live in each Django app and run with Django’s default test runner. There is no checked-in `.env.example`; the setup section shows the two environment variables expected by settings. A local `.env` is ignored by Git.
+
 ## Architecture
 
 - **`config`** — Django settings and the root URL configuration. It installs `stations`, `routing`, `trips`, and Django REST Framework.
@@ -78,7 +158,7 @@ sequenceDiagram
     participant Places as Geoapify Places
     participant DB as Stations database
     participant Match as Matching service
-    participant Opt as Optimizer
+    participant Engine as Fuel-stop optimizer
 
     Client->>API: POST start, destination
     API->>API: Validate and trim input
@@ -94,8 +174,8 @@ sequenceDiagram
     Match->>DB: Query verified records with coordinates
     DB-->>Match: Station records and prices
     Match-->>API: Name/distance-qualified station matches
-    API->>Opt: Optimize using full-resolution route geometry
-    Opt-->>API: Fuel plan or validation error
+    API->>Engine: Optimize using full-resolution route geometry
+    Engine-->>API: Fuel plan or validation error
     API-->>Client: JSON response or HTTP error
 ```
 
