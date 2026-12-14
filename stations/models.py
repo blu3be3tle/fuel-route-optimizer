@@ -142,3 +142,31 @@ class StationVerificationEvent(models.Model):
 
     def __str__(self):
         return f"Manual verification of {self.station_id} by {self.verified_by}"
+
+
+class StationCandidateResolutionEvent(models.Model):
+    station = models.ForeignKey(
+        FuelStation,
+        on_delete=models.PROTECT,
+        related_name="candidate_resolution_events",
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="station_candidate_resolution_events",
+    )
+    resolved_at = models.DateTimeField(auto_now_add=True)
+    candidate_index = models.PositiveIntegerField()
+    selected_candidate = models.JSONField(default=dict)
+    original_geocoding_snapshot = models.JSONField(default=dict)
+    evidence_note = models.TextField()
+    evidence_source = models.CharField(max_length=500)
+    identity_confirmed = models.BooleanField(default=False)
+    location_confirmed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ("-resolved_at", "-pk")
+
+    def __str__(self):
+        return (f"Candidate {self.candidate_index} resolution of "
+                f"{self.station_id} by {self.resolved_by}")

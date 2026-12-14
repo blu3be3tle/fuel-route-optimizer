@@ -1,0 +1,27 @@
+{% extends 'admin/base_site.html' %}
+{% load i18n %}
+
+{% block content %}
+  <h1>Resolve ambiguous candidates for station {{ station.opis_id }}</h1>
+  <p>
+    <strong>{{ station.name }}</strong><br />
+    {{ station.address }}<br />
+    {{ station.city }}, {{ station.state }}
+  </p>
+  <p>Select the saved provider candidate supported by your evidence. This action records the selection and coordinates while leaving the station in review.</p>
+  <ol>
+    {% for candidate in candidates %}
+      <li>
+        <strong>{{ candidate.name }}</strong> — {{ candidate.formatted }}<br />
+        Coordinates: {{ candidate.latitude }}, {{ candidate.longitude }};
+        confidence: {{ candidate.confidence }}
+      </li>
+    {% endfor %}
+  </ol>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="default">Resolve candidate and keep in review</button>
+    <a href="{% url 'admin:stations_fuelstation_change' station.pk %}">Cancel</a>
+  </form>
+{% endblock %}

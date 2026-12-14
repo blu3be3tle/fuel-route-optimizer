@@ -17,7 +17,12 @@ from stations.services.matching import (
     normalize_name,
 )
 from stations.services.geocoding import GeoapifyClient
-from stations.models import FuelStation, StationVerificationEvent
+from stations.models import (
+    FuelStation,
+    StationCandidateResolutionEvent,
+    StationVerificationEvent,
+)
+from stations.services.candidate_resolution import resolve_ambiguous_candidate
 from stations.services.verification import manually_verify_station
 
 
@@ -255,6 +260,189 @@ class ManualStationVerificationTests(TestCase):
         }
         arguments.update(overrides)
         return manually_verify_station((station or self.station).pk, **arguments)
+
+    def create_ambiguous_station(self, opis_id=9002):
+        candidates = [
+            {
+                "name": "Kwik Fill",
+                "formatted": "Kwik Fill, 82 East Main Street, North East, PA 16428",
+                "latitude": 42.2175744,
+                "longitude": -79.8295021,
+                "confidence": 0.6667,
+                "match_type": "full_match",
+                "result_type": "amenity",
+            },
+            {
+                "name": "Kwik Fill",
+                "formatted": "Kwik Fill, 163 South Lake Street, North East, PA 16428",
+                "latitude": 42.2080593,
+                "longitude": -79.837765,
+                "confidence": 0.6667,
+                "match_type": "full_match",
+                "result_type": "amenity",
+            },
+            {
+                "name": "Kwik Fill",
+                "formatted": "Kwik Fill, 12201 East Main Road, North East, PA 16428",
+                "latitude": 42.2320125,
+                "longitude": -79.7829165,
+                "confidence": 0.6667,
+                "match_type": "full_match",
+                "result_type": "amenity",
+            },
+        ]
+        return self.create_station(
+            opis_id,
+            name="KWIK FILL #228",
+            address="I-90, EXIT 45 & US-20",
+            city="North East",
+            state="PA",
+            latitude=None,
+            longitude=None,
+            geocoding_status="review",
+            geocoding_rejection_reason="ambiguous",
+            geocoding_matched_name="Kwik Fill",
+            matched_address=candidates[0]["formatted"],
+            geocoding_provider="geoapify",
+            geocoding_confidence=0.6667,
+            geocoding_match_type=None,
+            geocoding_result_type=None,
+            geocoding_candidates=candidates,
+        )
+
+    def resolve_candidate(self, station, **overrides):
+        arguments = {
+            "resolver": self.verifier,
+            "candidate_index": 2,
+            "evidence_note": (
+                "Compared station identity and I-90 Exit 45/US-20 location "
+                "against the saved candidate address."),
+            "evidence_source": "PennDOT interchange map; truck-stop directory",
+            "confirm_identity": True,
+            "confirm_location": True,
+        }
+        arguments.update(overrides)
+        return resolve_ambiguous_candidate(station.pk, **arguments)
+
+    def test_candidate_resolution_copies_selected_candidate_and_preserves_provenance(self):
+        station = self.create_ambiguous_station()
+        original_candidates = station.geocoding_candidates
+        original_geocoded_at = station.geocoded_at
+        event = self.resolve_candidate(station)
+
+        station.refresh_from_db()
+        selected = original_candidates[2]
+        self.assertEqual(station.geocoding_status, "review")
+        self.assertEqual(station.latitude, selected["latitude"])
+        self.assertEqual(station.longitude, selected["longitude"])
+        self.assertEqual(station.geocoding_matched_name, selected["name"])
+        self.assertEqual(station.matched_address, selected["formatted"])
+        self.assertEqual(station.geocoding_candidates, original_candidates)
+        self.assertEqual(station.geocoding_provider, "geoapify")
+        self.assertEqual(station.geocoding_confidence, 0.6667)
+        self.assertIsNone(station.geocoding_match_type)
+        self.assertIsNone(station.geocoding_result_type)
+        self.assertEqual(station.geocoding_rejection_reason, "ambiguous")
+        self.assertEqual(station.geocoded_at, original_geocoded_at)
+
+        self.assertEqual(event.station, station)
+        self.assertEqual(event.resolved_by, self.verifier)
+        self.assertIsNotNone(event.resolved_at)
+        self.assertEqual(event.candidate_index, 2)
+        self.assertEqual(event.selected_candidate, selected)
+        self.assertEqual(event.original_geocoding_snapshot["geocoding"]["candidates"],
+                         original_candidates)
+        self.assertEqual(event.original_geocoding_snapshot["geocoding"]["matched_address"],
+                         original_candidates[0]["formatted"])
+        self.assertTrue(event.identity_confirmed)
+        self.assertTrue(event.location_confirmed)
+        self.assertIn("Exit 45", event.evidence_note)
+        self.assertIn("PennDOT", event.evidence_source)
+
+    def test_candidate_resolution_rejects_invalid_candidate_indices(self):
+        station = self.create_ambiguous_station()
+        for index in (-1, 3, True):
+            with self.subTest(index=index), self.assertRaises(ValidationError):
+                self.resolve_candidate(station, candidate_index=index)
+        station.refresh_from_db()
+        self.assertIsNone(station.latitude)
+        self.assertEqual(station.geocoding_status, "review")
+        self.assertEqual(station.candidate_resolution_events.count(), 0)
+
+    def test_candidate_resolution_requires_evidence_and_confirmation(self):
+        station = self.create_ambiguous_station()
+        for args in (
+            {"evidence_note": ""},
+            {"evidence_source": ""},
+            {"confirm_identity": False},
+            {"confirm_location": False},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValidationError):
+                self.resolve_candidate(station, **args)
+        station.refresh_from_db()
+        self.assertIsNone(station.latitude)
+        self.assertEqual(station.candidate_resolution_events.count(), 0)
+
+    def test_candidate_resolution_requires_station_change_permission(self):
+        station = self.create_ambiguous_station()
+        unauthorized = self.User.objects.create_user(
+            username="candidate-viewer", password="x")
+        with self.assertRaises(PermissionDenied):
+            self.resolve_candidate(station, resolver=unauthorized)
+        station.refresh_from_db()
+        self.assertEqual(station.geocoding_status, "review")
+        self.assertIsNone(station.latitude)
+        self.assertEqual(station.candidate_resolution_events.count(), 0)
+
+    def test_admin_candidate_resolution_then_manual_verification_are_separate(self):
+        station = self.create_ambiguous_station()
+        self.client.force_login(self.verifier)
+        changelist = reverse("admin:stations_fuelstation_changelist")
+        self.assertContains(self.client.get(changelist),
+                            "Resolve one ambiguous geocoding candidate")
+        response = self.client.post(changelist, {
+            "action": "start_candidate_resolution",
+            "index": "0",
+            "select_across": "0",
+            "_selected_action": [str(station.pk)],
+        })
+        resolve_url = reverse(
+            "admin:stations_fuelstation_resolve_candidate", args=[station.pk])
+        self.assertRedirects(response, resolve_url, fetch_redirect_response=False)
+        self.assertContains(self.client.get(resolve_url), "12201 East Main Road")
+        response = self.client.post(resolve_url, {
+            "candidate_index": "2",
+            "confirm_identity": "on",
+            "confirm_location": "on",
+            "evidence_note": "Confirmed #228 at I-90 Exit 45 and US-20.",
+            "evidence_source": "PennDOT interchange record",
+        })
+        self.assertEqual(response.status_code, 302)
+        station.refresh_from_db()
+        self.assertEqual(station.geocoding_status, "review")
+        self.assertEqual(station.latitude, 42.2320125)
+        self.assertEqual(station.candidate_resolution_events.count(), 1)
+
+        response = self.client.post(changelist, {
+            "action": "start_manual_verification",
+            "index": "0",
+            "select_across": "0",
+            "_selected_action": [str(station.pk)],
+        })
+        verify_url = reverse(
+            "admin:stations_fuelstation_manual_verify", args=[station.pk])
+        self.assertRedirects(response, verify_url, fetch_redirect_response=False)
+        response = self.client.post(verify_url, {
+            "confirm_identity": "on",
+            "confirm_location": "on",
+            "evidence_note": "Human reviewed the source and station location.",
+            "evidence_source": "PennDOT interchange record",
+            "measured_distance_meters": "",
+        })
+        self.assertEqual(response.status_code, 302)
+        station.refresh_from_db()
+        self.assertEqual(station.geocoding_status, "verified")
+        self.assertEqual(station.verification_events.count(), 1)
 
     def test_success_records_manual_audit_and_preserves_geocoding_provenance(self):
         provenance = {
