@@ -80,13 +80,10 @@ class FuelStationAdmin(admin.ModelAdmin):
         "geocoding_result_type", "geocoding_matched_name",
         "geocoding_candidates", "matched_address", "geocoded_at",
     )
-    readonly_fields = ("created_at", "updated_at") + provenance_fields
-
-    def get_readonly_fields(self, request, obj=None):
-        fields = list(super().get_readonly_fields(request, obj))
-        if obj and obj.geocoding_status == "verified":
-            fields.extend(("name", "address", "city", "state", "latitude", "longitude"))
-        return tuple(dict.fromkeys(fields))
+    readonly_fields = (
+        "created_at", "updated_at", "opis_id", "name", "address", "city",
+        "state", "latitude", "longitude",
+    ) + provenance_fields
 
     @admin.action(description="Manually verify one selected station")
     def start_manual_verification(self, request, queryset):
