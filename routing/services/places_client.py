@@ -3,6 +3,7 @@ import json
 
 import requests
 
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from django.conf import settings
 
 
@@ -101,7 +102,8 @@ class GeoapifyPlacesClient:
         self.api_key = settings.GEOAPIFY_API_KEY
 
         if not self.api_key:
-            raise ValueError("GEOAPIFY_API_KEY is not configured.")
+            raise ProviderConfigurationError(
+                "GEOAPIFY_API_KEY is not configured.")
 
         self.session = requests.Session()
 
@@ -116,14 +118,15 @@ class GeoapifyPlacesClient:
             "LineString",
             "MultiLineString",
         }:
-            raise ValueError(
-                "Expected a GeoJSON LineString or MultiLineString."
+            raise ExternalProviderError(
+                "OpenRouteService returned unsupported route geometry."
             )
 
         coordinates = route_geometry.get("coordinates", [])
 
         if not coordinates:
-            raise ValueError("Route geometry has no coordinates.")
+            raise ExternalProviderError(
+                "OpenRouteService returned route geometry without coordinates.")
 
         if not 0 < buffer_meters <= 100_000:
             raise ValueError("Invalid route search buffer.")
@@ -142,22 +145,31 @@ class GeoapifyPlacesClient:
             "lang": "en",
         }
 
-        response = self.session.post(
-            self.BASE_URL,
-            params={"apiKey": self.api_key},
-            json=payload,
-            timeout=30,
-        )
+        try:
+            response = self.session.post(
+                self.BASE_URL,
+                params={"apiKey": self.api_key},
+                json=payload,
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            raise ExternalProviderError(
+                "Geoapify Places request failed.") from exc
 
         if not response.ok:
-            raise RuntimeError(
-                f"Geoapify Places API error "
-                f"({response.status_code}): {response.text}"
-            )
+            raise ExternalProviderError(
+                f"Geoapify Places returned HTTP {response.status_code}.")
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ExternalProviderError(
+                "Geoapify Places returned invalid JSON.") from exc
 
-        if data.get("type") != "FeatureCollection":
-            raise ValueError("Unexpected Geoapify response format.")
+        if (not isinstance(data, dict)
+                or data.get("type") != "FeatureCollection"
+                or not isinstance(data.get("features"), list)):
+            raise ExternalProviderError(
+                "Geoapify Places returned an unexpected response.")
 
-        return data.get("features", [])
+        return data["features"]
