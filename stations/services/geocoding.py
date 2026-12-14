@@ -3,6 +3,7 @@ from math import isfinite
 
 import requests
 
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from django.conf import settings
 
 
@@ -37,9 +38,31 @@ class GeoapifyClient:
         self.api_key = settings.GEOAPIFY_API_KEY
 
         if not self.api_key:
-            raise ValueError("GEOAPIFY_API_KEY is not configured.")
+            raise ProviderConfigurationError(
+                "GEOAPIFY_API_KEY is not configured.")
 
         self.session = requests.Session()
+
+    def _get_results(self, params):
+        try:
+            response = self.session.get(
+                self.BASE_URL,
+                params=params,
+                timeout=15,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except requests.RequestException as exc:
+            raise ExternalProviderError(
+                "Geoapify geocoding request failed.") from exc
+        except ValueError as exc:
+            raise ExternalProviderError(
+                "Geoapify geocoding returned invalid JSON.") from exc
+
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ExternalProviderError(
+                "Geoapify geocoding returned an unexpected response.")
+        return data["results"]
 
     @staticmethod
     def _candidate_evidence(candidate):
@@ -71,14 +94,7 @@ class GeoapifyClient:
         if address and not HIGHWAY_ADDRESS_RE.search(address):
             params["street"] = address
 
-        response = self.session.get(
-            self.BASE_URL,
-            params=params,
-            timeout=15,
-        )
-        response.raise_for_status()
-
-        results = response.json().get("results", [])
+        results = self._get_results(params)
         if not results:
             return self._empty_result("rejected", "no_result")
 
@@ -213,14 +229,7 @@ class GeoapifyClient:
             "apiKey": self.api_key,
         }
 
-        response = self.session.get(
-            self.BASE_URL,
-            params=params,
-            timeout=15,
-        )
-        response.raise_for_status()
-
-        results = response.json().get("results", [])
+        results = self._get_results(params)
 
         if not results:
             raise ValueError(
@@ -228,9 +237,20 @@ class GeoapifyClient:
             )
 
         result = results[0]
+        try:
+            latitude = float(result["lat"])
+            longitude = float(result["lon"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ExternalProviderError(
+                "Geoapify returned invalid location coordinates.") from exc
+        if (not isfinite(latitude) or not isfinite(longitude)
+                or not -90 <= latitude <= 90
+                or not -180 <= longitude <= 180):
+            raise ExternalProviderError(
+                "Geoapify returned invalid location coordinates.")
 
         return {
-            "latitude": result["lat"],
-            "longitude": result["lon"],
+            "latitude": latitude,
+            "longitude": longitude,
             "formatted": result.get("formatted"),
         }
