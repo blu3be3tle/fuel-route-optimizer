@@ -1,3 +1,4 @@
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -10,6 +11,19 @@ from routing.services.places_client import GeoapifyPlacesClient
 from stations.services.matching import match_route_stations
 from trips.services.optimizer import optimize_fuel_stops
 from trips.serializers import OptimizeTripSerializer
+
+
+class UpstreamProviderAPIException(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_detail = "An external mapping or routing provider failed."
+    default_code = "upstream_provider_error"
+
+
+class ProviderConfigurationAPIException(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "Trip service configuration is incomplete."
+    default_code = "provider_configuration_error"
+
 
 class OptimizeTripView(APIView):
 
@@ -60,14 +74,20 @@ class OptimizeTripView(APIView):
                 "verified_price_matches": len(matches),
             })
 
+        except ProviderConfigurationError:
+            raise ProviderConfigurationAPIException() from None
+
+        except ExternalProviderError:
+            raise UpstreamProviderAPIException() from None
+
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)})
 
         except DjangoValidationError as exc:
             raise ValidationError({"detail": "; ".join(exc.messages)})
 
-        except RuntimeError as exc:
-            raise APIException(str(exc))
+        except RuntimeError:
+            raise APIException("Unable to optimize this trip.")
 
         except Exception as exc:
             raise APIException("Unable to optimize this trip.")
