@@ -40,7 +40,8 @@ The tree below reflects the checked-in project files. Generated files, the local
 fuel-route-optimizer/
 ├── config/                                      # Django project configuration
 │   ├── __init__.py
-│   ├── settings.py                              # Installed apps, middleware, SQLite, dotenv/API-key settings
+│   ├── settings.py                              # Environment-backed security settings, apps, middleware and SQLite
+│   ├── exceptions.py                            # External-provider and configuration failure types
 │   ├── urls.py                                  # Admin and /api/trips/ root routes
 │   ├── asgi.py                                  # ASGI application entry point
 │   └── wsgi.py                                  # WSGI application entry point
@@ -105,16 +106,17 @@ fuel-route-optimizer/
 │   │   └── __init__.py                          # No trip schema migrations
 │   └── tests.py                                 # Optimizer and API tests
 ├── .gitignore                                   # Excludes .env, databases, virtualenvs and generated files
+├── .env.example                                 # Blank environment-variable template; contains no credentials
 ├── manage.py                                    # Django command-line entry point
 ├── requirements.txt                             # Pinned Python dependencies
 └── README.md                                    # Project, setup, API and workflow documentation
 ```
 
-There is no top-level `tests/` directory or dedicated `pytest.ini`/`pyproject.toml` test configuration; tests live in each Django app and run with Django’s default test runner. There is no checked-in `.env.example`; the setup section shows the two environment variables expected by settings. A local `.env` is ignored by Git.
+There is no top-level `tests/` directory or dedicated `pytest.ini`/`pyproject.toml` test configuration; tests live in each Django app and run with Django’s default test runner. The checked-in `.env.example` contains blank values only; a local `.env` is ignored by Git.
 
 ## Architecture
 
-- **`config`** — Django settings and the root URL configuration. It installs `stations`, `routing`, `trips`, and Django REST Framework.
+- **`config`** — Environment-backed Django settings, shared provider exceptions, and the root URL configuration. It installs `stations`, `routing`, `trips`, and Django REST Framework.
 - **`stations`** — `FuelStation` and audit models; CSV import and targeted geocoding commands; Geoapify geocoding; station-to-place matching; candidate resolution; manual verification; and the Django admin workflows.
 - **`routing`** — OpenRouteService directions and Geoapify Places clients. Its Django view and model modules contain no additional route API or persisted routing model.
 - **`trips`** — the trip request serializer/view and the fuel-stop optimizer.
@@ -148,6 +150,8 @@ flowchart LR
 8. The optimizer estimates each matched station’s position and distance from the route, then retains stations within 2 miles of the route and strictly between the route endpoints.
 9. The optimizer chooses stations and purchase amounts subject to the 500-mile range and available prices. If it cannot construct a feasible itinerary, it raises a validation error and the endpoint returns HTTP 400.
 10. The response includes route geometry and duration, optimization output, number of Places features, and number of station-to-place matches.
+
+The API returns full route GeoJSON and ordered refuelling stops with coordinates so a client such as Postman or a map front end can display them. This repository does not include a browser-based map renderer.
 
 ```mermaid
 sequenceDiagram
@@ -289,7 +293,7 @@ Place matching is a separate step performed for trip requests. It compares alrea
 
 ## Human review and verification
 
-Only users with `stations.change_fuelstation` can use the dedicated admin flows. Geocoding status and provenance are read-only in ordinary station admin editing; dedicated actions are the authorized way to resolve a candidate or verify a station.
+Only users with `stations.change_fuelstation` can use the dedicated admin flows. OPIS identity, coordinates, geocoding status, and provenance are read-only in ordinary station admin editing; dedicated service workflows are the authorized way to resolve a candidate or verify a station.
 
 ### Resolve an ambiguous candidate
 
@@ -342,6 +346,28 @@ Each purchase records station ID/name/location, price per gallon, gallons purcha
 
 This is a greedy, price-aware strategy, not a general shortest-path solver. It assumes known prices, continuous partial refuelling, full starting fuel, a fixed ordered route, and station positions on that route. The code does not establish a general global-optimality guarantee. Route positions and off-route distances are approximated using the nearest route geometry vertex, and stations farther than 2 miles from the route are discarded.
 
+```mermaid
+flowchart TD
+    A[Start with full tank] --> B{Destination reachable?}
+    B -- Yes --> Z[Finish without buying]
+    B -- No --> C{At a station?}
+    C -- No --> D{Any station reachable?}
+    D -- Yes --> E[Travel to cheapest reachable station]
+    E --> B
+    D -- No --> X[Route infeasible]
+    C -- Yes --> F{Cheaper station reachable?}
+    F -- Yes --> G[Buy enough to reach nearest cheaper station]
+    G --> H[Travel to that station]
+    H --> B
+    F -- No --> I{Destination within range?}
+    I -- Yes --> J[Buy only fuel needed for destination]
+    J --> Z
+    I -- No --> K{Any station reachable after filling?}
+    K -- Yes --> L[Fill tank and travel to furthest reachable station]
+    L --> B
+    K -- No --> X
+```
+
 ## API
 
 ### `POST /api/trips/optimize/`
@@ -379,7 +405,8 @@ Each `fuel_stops` item includes `station_id`, `name`, `city`, `state`, coordinat
 Error behavior:
 
 - Invalid or missing input, a location that Geoapify cannot resolve, or an optimizer feasibility error returns HTTP **400**. For example, an impossible itinerary returns a `detail` message: `Insufficient verified fuel stations to complete route.`
-- ORS/Places client runtime failures are returned as HTTP **500** API errors.
+- Missing provider configuration returns HTTP **503**.
+- Geoapify/ORS request failures or invalid provider responses return HTTP **502** with a generic provider error; provider response bodies and credentials are not returned to clients.
 - Other unexpected exceptions are converted to HTTP **500** with `Unable to optimize this trip.`
 - Unsupported methods are handled by DRF as method-not-allowed responses.
 
@@ -387,9 +414,9 @@ No live success payload is included here; the response field descriptions above 
 
 ## External services and request limits
 
-The application reads `GEOAPIFY_API_KEY` and `ORS_API_KEY` from the process environment; `python-dotenv` loads values from a root `.env` file. Never commit `.env` or include real keys in logs, requests shared for support, or documentation.
+The application reads `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `GEOAPIFY_API_KEY`, and `ORS_API_KEY` from the process environment; `python-dotenv` loads values from the repository-root `.env` file. `DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` defaults to `false`; `DJANGO_ALLOWED_HOSTS` defaults to `localhost,127.0.0.1`. API keys are needed only for live Geoapify/ORS calls. Never commit `.env` or include real keys in logs, requests shared for support, or documentation.
 
-For one trip, the endpoint makes two Geoapify geocoding requests, one ORS directions request, and one Geoapify Places request. Station-batch geocoding is separate and makes up to one Geoapify request per selected station when `--execute` is supplied. Dry-run candidate selection makes none. Geocoding results and timestamps are stored in the database so the normal command skips already geocoded records; rejected records are retried only when requested.
+For one uncached trip, the endpoint makes two Geoapify geocoding requests, one ORS directions request, and one Geoapify Places request: four external requests total, including one directions request. If the assessment's two-to-three-call preference counts every geocoding and Places request, this is one request over that target; reducing it safely would require changing or caching a required provider operation. Station-batch geocoding is separate and makes up to one Geoapify request per selected station when `--execute` is supplied. Dry-run candidate selection makes none. Geocoding results and timestamps are stored in the database so the normal command skips already geocoded records; rejected records are retried only when requested.
 
 The Places client uses a simplified copy of the ORS geometry for the Places filter and caps its serialized size at **80 KiB**. The full-resolution ORS geometry remains in the route object, is returned to the caller, and is passed to the optimizer. The Places request accepts a limit up to 500 and the endpoint requests 500, so a response of 500 features may be capped rather than exhaustive. Endpoint and station geocoding are separate requests; route trip results are not cached by this application.
 
@@ -406,11 +433,11 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
-# Create a local .env file; replace placeholders with your own credentials.
-cat > .env <<'EOF'
-GEOAPIFY_API_KEY=replace-with-your-Geoapify-key
-ORS_API_KEY=replace-with-your-ORS-key
-EOF
+# Create the ignored local environment file and fill in the blank values.
+cp .env.example .env
+# Set DJANGO_SECRET_KEY to a locally generated random value. For development,
+# keep DJANGO_DEBUG=true and the localhost allowed-host defaults.
+# Add Geoapify and ORS API keys only if you will make live trip requests.
 
 python manage.py migrate
 python manage.py import_fuel_stations
@@ -420,9 +447,9 @@ python manage.py test
 python manage.py runserver
 ```
 
-The API is available at `http://127.0.0.1:8000/api/trips/optimize/`; the Django admin is at `http://127.0.0.1:8000/admin/`. The geocoding command defaults to dry run. API keys are needed for live geocoding, routing, and Places requests, not for migrations or CSV import.
+The API is available at `http://127.0.0.1:8000/api/trips/optimize/`; the Django admin is at `http://127.0.0.1:8000/admin/`. The geocoding command defaults to dry run. A Django secret is required for application startup; API keys are needed for live geocoding, routing, and Places requests, not for migrations or CSV import.
 
-The checked-in settings are development-oriented: they use SQLite, enable `DEBUG`, allow all hosts, and define a development secret in settings. This repository configuration should not be used as-is for production; secure deployment settings and secret management are outside the current implementation.
+Settings default to `DEBUG=False` and local-only allowed hosts. Set explicit production `DJANGO_ALLOWED_HOSTS`, keep `DJANGO_DEBUG=false`, and provide a strong private `DJANGO_SECRET_KEY` in deployment configuration. The local development `.env` is ignored by Git.
 
 ## Tests
 
