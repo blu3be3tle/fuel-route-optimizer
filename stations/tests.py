@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from io import StringIO
 from unittest.mock import Mock, patch
 
+import requests
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core.management import call_command, CommandError
@@ -10,6 +11,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from stations.services.matching import (
     compare_station_to_place,
     haversine_meters,
@@ -210,6 +212,19 @@ class GeoapifyStationGeocodingTests(SimpleTestCase):
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(result["invalid_coordinate_candidates"], 1)
         self.assertIsNone(result["latitude"])
+
+    @override_settings(GEOAPIFY_API_KEY="")
+    def test_missing_api_key_is_a_configuration_error(self):
+        with self.assertRaises(ProviderConfigurationError):
+            GeoapifyClient()
+
+    def test_provider_timeout_is_not_a_client_validation_error(self):
+        with patch.object(
+            self.client.session, "get",
+            side_effect=requests.Timeout,
+        ):
+            with self.assertRaises(ExternalProviderError):
+                self.client.geocode_location("Boston, MA")
 
 
 class ManualStationVerificationTests(TestCase):
@@ -573,6 +588,45 @@ class ManualStationVerificationTests(TestCase):
             change_url, {"geocoding_status": "verified", "_save": "Save"})
         self.station.refresh_from_db()
         self.assertEqual(self.station.geocoding_status, "review")
+
+    def test_ordinary_admin_edit_cannot_change_station_identity_or_coordinates(self):
+        station = self.create_ambiguous_station(opis_id=9003)
+        self.client.force_login(self.verifier)
+        change_url = reverse(
+            "admin:stations_fuelstation_change", args=[station.pk])
+        page = self.client.get(change_url)
+        self.assertEqual(page.status_code, 200)
+        for field in (
+            "opis_id", "name", "address", "city", "state",
+            "latitude", "longitude",
+        ):
+            self.assertNotContains(page, f'name="{field}"')
+
+        self.client.post(change_url, {
+            "opis_id": "9004",
+            "name": "OTHER STATION",
+            "address": "1 Changed Street",
+            "city": "Changed City",
+            "state": "MA",
+            "latitude": "41.0",
+            "longitude": "-71.0",
+            "retail_price": "3.5000",
+            "min_observed_price": "3.5000",
+            "max_observed_price": "3.5000",
+            "price_observations": "1",
+            "_save": "Save",
+        })
+        station.refresh_from_db()
+        self.assertEqual(station.opis_id, 9003)
+        self.assertEqual(station.name, "KWIK FILL #228")
+        self.assertEqual(station.address, "I-90, EXIT 45 & US-20")
+        self.assertEqual(station.city, "North East")
+        self.assertEqual(station.state, "PA")
+        self.assertIsNone(station.latitude)
+        self.assertIsNone(station.longitude)
+        self.assertEqual(station.geocoding_status, "review")
+        self.assertEqual(station.candidate_resolution_events.count(), 0)
+        self.assertEqual(station.verification_events.count(), 0)
 
 
 class GeocodeStationsCommandTests(TestCase):
