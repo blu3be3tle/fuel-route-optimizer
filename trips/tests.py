@@ -4,6 +4,7 @@ from unittest.mock import patch
 from decimal import Decimal
 from types import SimpleNamespace
 
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
@@ -219,6 +220,41 @@ class FuelOptimizerTests(SimpleTestCase):
 
 
 class OptimizeTripAPITests(APITestCase):
+
+    @patch("trips.views.GeoapifyClient", side_effect=ProviderConfigurationError())
+    def test_missing_provider_configuration_returns_503(self, mock_geocoder):
+        response = self.client.post(
+            "/api/trips/optimize/",
+            {"start": "New York, NY", "destination": "Boston, MA"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.data["detail"], "Trip service configuration is incomplete.")
+
+    @patch("trips.views.GeoapifyClient")
+    def test_external_provider_failure_returns_502(self, mock_geocoder):
+        mock_geocoder.return_value.geocode_location.side_effect = ExternalProviderError()
+        response = self.client.post(
+            "/api/trips/optimize/",
+            {"start": "New York, NY", "destination": "Boston, MA"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.data["detail"],
+            "An external mapping or routing provider failed.",
+        )
+
+    def test_invalid_client_input_returns_400_without_provider_calls(self):
+        with patch("trips.views.GeoapifyClient") as mock_geocoder:
+            response = self.client.post(
+                "/api/trips/optimize/",
+                {"start": " ", "destination": "Boston, MA"},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 400)
+        mock_geocoder.assert_not_called()
 
     @patch("trips.views.optimize_fuel_stops", side_effect=ValidationError(
         "Insufficient verified fuel stations to complete route."))
