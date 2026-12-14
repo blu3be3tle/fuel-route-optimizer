@@ -1,12 +1,12 @@
 
 import json
-import json
+import requests
 from unittest.mock import Mock, patch
 
+from config.exceptions import ExternalProviderError, ProviderConfigurationError
 from django.test import SimpleTestCase, override_settings
 
 from routing.services.route_client import OpenRouteServiceClient
-from routing.services.places_client import GeoapifyPlacesClient
 from routing.services.places_client import GeoapifyPlacesClient
 
 
@@ -62,10 +62,10 @@ class OpenRouteServiceClientTests(SimpleTestCase):
 
     @override_settings(ORS_API_KEY="")
     def test_missing_api_key_raises_error(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProviderConfigurationError):
             OpenRouteServiceClient()
 
-    def test_http_error_raises_runtime_error(self):
+    def test_http_error_raises_provider_error(self):
         mock_response = Mock()
         mock_response.ok = False
         mock_response.status_code = 500
@@ -76,10 +76,17 @@ class OpenRouteServiceClientTests(SimpleTestCase):
             "post",
             return_value=mock_response,
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(ExternalProviderError):
                 self.client.get_route((0, 0), (1, 1))
 
-    def test_empty_route_response_raises_error(self):
+    def test_network_timeout_raises_provider_error(self):
+        with patch.object(
+            self.client.session, "post", side_effect=requests.Timeout,
+        ):
+            with self.assertRaises(ExternalProviderError):
+                self.client.get_route((0, 0), (1, 1))
+
+    def test_empty_route_response_raises_provider_error(self):
         mock_response = Mock()
         mock_response.ok = True
         mock_response.json.return_value = {"features": []}
@@ -89,10 +96,10 @@ class OpenRouteServiceClientTests(SimpleTestCase):
             "post",
             return_value=mock_response,
         ):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ExternalProviderError):
                 self.client.get_route((0, 0), (1, 1))
 
-    def test_missing_response_fields_raise_error(self):
+    def test_missing_response_fields_raise_provider_error(self):
         mock_response = Mock()
         mock_response.ok = True
         mock_response.json.return_value = {
@@ -104,13 +111,28 @@ class OpenRouteServiceClientTests(SimpleTestCase):
             "post",
             return_value=mock_response,
         ):
-            with self.assertRaises(KeyError):
+            with self.assertRaises(ExternalProviderError):
                 self.client.get_route((0, 0), (1, 1))
 
 
 
 
 class GeoapifyPlacesClientTests(SimpleTestCase):
+
+    @override_settings(GEOAPIFY_API_KEY="")
+    def test_missing_api_key_is_a_configuration_error(self):
+        with self.assertRaises(ProviderConfigurationError):
+            GeoapifyPlacesClient()
+
+    @override_settings(GEOAPIFY_API_KEY="test-api-key")
+    def test_network_timeout_raises_provider_error(self):
+        client = GeoapifyPlacesClient()
+        route = {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}
+        with patch.object(
+            client.session, "post", side_effect=requests.Timeout,
+        ):
+            with self.assertRaises(ExternalProviderError):
+                client.find_fuel_stations(route)
 
     @override_settings(GEOAPIFY_API_KEY="test-api-key")
     def test_long_route_geometry_is_simplified_under_byte_limit(self):
